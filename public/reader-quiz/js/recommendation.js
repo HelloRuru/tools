@@ -14,19 +14,31 @@ const WEIGHT_CONFIG = {
   typesetting: 25    // 排版需求（上限 25，下限 -15）
 };
 
-// 預算閾值對應 questions.json 的選項 ID
-// 注意：questions.json 顯示「6,000 元以下」但實際允許 7,000 以下（含緩衝）
-const BUDGET_THRESHOLDS = {
-  low: 6000,      // 6,000 元以下（questions.json 顯示值）
-  mid: 12000,     // 12,000 元以下
-  high: 18000     // 18,000 元以上（實為 12,000~18,000）
-};
+// 與 questions.json 的預算選項一致；高預算沒有上限。
+export const BUDGET_THRESHOLDS = Object.freeze({ low: 6000, mid: 12000 });
+const budgetLabels = { low: '6,000 元以下', mid: '12,000 元以下' };
+
+export function getBudgetThreshold(budget) {
+  return BUDGET_THRESHOLDS[budget] ?? Infinity;
+}
 
 // ========== 系統類型判斷 ==========
 function getSystemType(device) {
   if (device.openSystem === true || device.openSystem === 'open') return 'open';
   if (device.openSystem === 'semi-open') return 'semi-open';
   return 'closed';
+}
+
+// Q2 的圖書館借閱特指 HyRead 或台灣雲端書庫，不等同 Libby。
+// 原生 HyRead 可直接借閱；開放式 Android 為可安裝 APP 的候選。
+// 半開放式機型需個別驗證 APK 與 APP 版本，不能當成已符合的推薦。
+export function getLibrarySupport(device) {
+  if (device.library !== true) return 'none';
+  if (device.brand === '凌網 HyRead') return 'native';
+  const system = getSystemType(device);
+  if (system === 'open') return 'app';
+  if (system === 'semi-open') return 'conditional';
+  return 'none';
 }
 
 // ========== 平台評分（動態翻轉）==========
@@ -51,14 +63,9 @@ function calculatePlatformScore(device, answers) {
 
   // 圖書館借閱需求（獨立處理，確保 HyRead 優勢）
   if (platformAnswers.includes('library')) {
-    if (device.brand === '凌網 HyRead') {
-      score += 22; // HyRead 原生支援，領先 open 系統 10 分
-    } else if (systemType === 'open') {
-      score += 12; // 可裝 APP 達成，但非原生
-    } else if (systemType === 'semi-open') {
-      score += 8;  // 可裝 APK 但需自行找安裝檔
-    }
-    // closed 系統（Kindle, Kobo）台灣無法使用 OverDrive，不加分
+    const support = getLibrarySupport(device);
+    if (support === 'native') score += 22;
+    else if (support === 'app') score += 12;
   }
 
   // 網路小說需求
@@ -100,6 +107,9 @@ function calculateBudgetScore(device, answers) {
   if (budgetAnswer === 'flexible') {
     return 20;
   }
+
+  // 12,000 元以上沒有上限；低於所選價位仍可作為省錢選項。
+  if (budgetAnswer === 'high') return price >= 12000 ? 30 : 20;
 
   const threshold = BUDGET_THRESHOLDS[budgetAnswer];
   if (!threshold) return 0;
@@ -286,11 +296,11 @@ export function detectTaiwanOpenConflict(answers, budgetThreshold) {
   // 如果預算足夠買最便宜的台灣開放系統機型，不顯示警告
   if (threshold >= taiwanOpenMinPrice) return null;
 
-  // 預算低於 6990（low budget = 7000 以下但接近），可能買不到台灣開放系統
+  // 價格採機型資料的 7,580 元，不混用其他預算門檻
   if (threshold < taiwanOpenMinPrice) {
     return {
       type: 'taiwan-open-conflict',
-      message: '台灣品牌的開放系統機型最低價為 HyRead Gaze Mini+（6,990 元），略超出目前預算範圍。若需安裝第三方 APP，可考慮稍微提高預算。'
+      message: '台灣品牌的開放系統機型最低價為 HyRead Gaze Mini+（7,580 元，依本站資料），略超出目前預算範圍。若需安裝第三方 APP，可考慮稍微提高預算。'
     };
   }
 
@@ -321,9 +331,19 @@ function calculateTypesettingScore(device, answers) {
 
 // ========== 主推薦函數 ==========
 export function calculateRecommendation(devices, rules, answers) {
+  const needsLibrary = (answers.platform || []).includes('library');
+  const budgetLimit = getBudgetThreshold(answers.budget);
+  const libraryCandidates = needsLibrary
+    ? devices.filter(device => ['native', 'app'].includes(getLibrarySupport(device)))
+    : devices;
+  // 借閱是必要書源：不能為了湊滿三名而推薦不符合的機型。
+  // 有明確預算上限時，同時排除超出上限的借閱機型。
+  const candidates = needsLibrary
+    ? libraryCandidates.filter(device => Number.isFinite(device.price) && device.price <= budgetLimit)
+    : devices;
   const scores = {};
 
-  devices.forEach(device => {
+  candidates.forEach(device => {
     let total = 0;
 
     total += calculatePlatformScore(device, answers);
@@ -340,11 +360,29 @@ export function calculateRecommendation(devices, rules, answers) {
   const sorted = Object.entries(scores)
     .sort((a, b) => b[1] - a[1]);
 
-  const topThree = sorted.slice(0, 3).map(([id]) => devices.find(d => d.id === id));
+  const topThree = sorted.slice(0, 3).map(([id]) => candidates.find(d => d.id === id));
+  let libraryNotice = null;
+  if (needsLibrary) {
+    if (libraryCandidates.length === 0) {
+      libraryNotice = { title: '目前沒有符合書源的推薦', message: '現有資料沒有可直接借閱 HyRead 或透過開放式 Android 安裝閱讀 APP 的機型。半開放式機型須個別驗證 APK。請先確認書源與機型，或重新測驗。' };
+    } else if (candidates.length === 0) {
+      const lowest = Math.min(...libraryCandidates.map(d => d.price).filter(Number.isFinite));
+      libraryNotice = {
+        title: '預算內沒有符合書源的推薦',
+        message: '依本站目前資料，' + (Number.isFinite(lowest) ? `符合書源的候選機型最低約 NT$ ${lowest.toLocaleString('zh-TW')}。` : '目前無法確認候選機型的價格。') + '可重新調整預算，或先使用手機／平板借閱。'
+      };
+    } else {
+      libraryNotice = {
+        title: '圖書館書源優先篩選',
+        message: '以下僅列出本站資料中支援原生 HyRead 或可安裝閱讀 APP 的開放式機型。APP 的實際支援依韌體、版本而異，購買前請確認使用的借閱平台及其他書源。半開放式機型須個別驗證 APK，暫不列入推薦。'
+      };
+    }
+  }
 
   return {
     primary: topThree[0],
-    alternatives: topThree.slice(1, 3)
+    alternatives: topThree.slice(1, 3),
+    libraryNotice
   };
 }
 
@@ -358,13 +396,28 @@ export function getReasonText(device, answers) {
   const systemType = getSystemType(device);
   const isColor = device.displayType.includes('彩色');
 
+  // 必要書源與預算資訊優先顯示，避免被其他加分理由擠掉。
+  if (platformAnswers.includes('library')) {
+    const support = getLibrarySupport(device);
+    if (support === 'native') reasons.push('內建 HyRead 圖書館借閱；其他借閱 APP 請先確認');
+    if (support === 'app') reasons.push('開放式 Android，可安裝閱讀 APP；購買前請確認借閱平台與版本');
+  }
+  const threshold = getBudgetThreshold(answers.budget);
+  if (Number.isFinite(threshold) && device.price > threshold) {
+    reasons.push(`超出你選的預算上限 NT$ ${threshold.toLocaleString('zh-TW')}`);
+  } else if (Number.isFinite(threshold)) {
+    reasons.push(`不超過你選的預算上限（${budgetLabels[answers.budget]}）`);
+  } else if (answers.budget === 'high' && device.price >= 12000) {
+    reasons.push('符合你選的 12,000 元以上價位');
+  }
+
   // 系統類型理由
   const needsOpen = platformAnswers.includes('multi') || platformAnswers.includes('library') || platformAnswers.includes('webnovel') || platformAnswers.includes('browse');
   const needsClosed = platformAnswers.includes('single') && platformAnswers.length === 1;
 
   if (systemType === 'closed' && (needsClosed || priorities.includes('easy'))) {
     reasons.push('封閉式系統，操作直覺簡單');
-  } else if (systemType === 'open' && (needsOpen || priorities.includes('flexible'))) {
+  } else if (systemType === 'open' && (needsOpen || priorities.includes('flexible')) && !platformAnswers.includes('library')) {
     if (platformAnswers.length >= 3) {
       reasons.push('開放式系統，多種書源一台搞定');
     } else {
@@ -432,33 +485,9 @@ export function getReasonText(device, answers) {
     reasons.push('支援手寫筆，可直接在書上劃記');
   }
 
-  // 圖書館借閱
-  if (platformAnswers.includes('library') && device.library) {
-    if (device.brand === '凌網 HyRead') {
-      reasons.push('原生支援圖書館借閱，體驗最佳');
-    } else if (systemType === 'semi-open') {
-      reasons.push('可透過安裝 APK 使用圖書館借閱服務');
-    } else {
-      reasons.push('支援圖書館借閱');
-    }
-  }
-
-  // 預算符合
-  if (answers.budget && answers.budget !== 'flexible') {
-    const threshold = BUDGET_THRESHOLDS[answers.budget];
-    if (threshold && device.price <= threshold) {
-      const budgetLabels = {
-        'low': '7,000 元以下',
-        'mid': '12,000 元以下',
-        'high': '18,000 元以下'
-      };
-      reasons.push(`價格落在你的預算範圍（${budgetLabels[answers.budget]}）`);
-    }
-  }
-
   // 補足理由（至少 2 條）
   if (reasons.length < 2) {
-    if (device.library && !reasons.some(r => r.includes('圖書館'))) reasons.push('支援圖書館借閱');
+    if (getLibrarySupport(device) === 'native' && !reasons.some(r => r.includes('圖書館'))) reasons.push('內建 HyRead 圖書館借閱');
     if (device.stylus && !reasons.some(r => r.includes('筆'))) reasons.push('支援手寫筆記');
     if (device.waterproof && !reasons.some(r => r.includes('防水'))) reasons.push('具備防水功能');
     if (device.hasPhysicalButtons && !reasons.some(r => r.includes('按鍵'))) reasons.push('配備實體翻頁鍵');

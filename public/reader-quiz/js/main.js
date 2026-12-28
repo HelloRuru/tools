@@ -3,13 +3,13 @@
  * 電子書閱讀器選購測驗 v2.3.0
  */
 
-import { renderQuiz, renderResult, renderError, updateOptionUI } from './render.js';
-import { calculateRecommendation, getReasonText, getRelevantTip, detectTaiwanOpenConflict } from './recommendation.js';
+import { renderQuiz, renderResult, renderError, updateOptionUI } from './render.js?v=20261228a';
+import { calculateRecommendation, getRelevantTip, detectTaiwanOpenConflict, getBudgetThreshold } from './recommendation.js?v=20261228a';
 
 // === 設定 ===
 const DATA_PATH = './data';
 // 版本號 — 改 data/*.json 時要 bump，瀏覽器才會抓新版
-const ASSET_VERSION = '20260428a';
+const ASSET_VERSION = '20261228a';
 
 // === 狀態 ===
 let quizData = null;
@@ -101,8 +101,7 @@ function showResult() {
   const tip = getRelevantTip(quizData.tips, answers);
 
   // 計算預算閾值
-  const budgetThresholds = { low: 7000, mid: 12000, high: 18000, flexible: 999999 };
-  const budgetThreshold = budgetThresholds[answers.budget] || 999999;
+  const budgetThreshold = getBudgetThreshold(answers.budget);
 
   // 檢測台灣品牌與開放系統需求衝突
   const conflict = detectTaiwanOpenConflict(answers, budgetThreshold);

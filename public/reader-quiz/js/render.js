@@ -4,7 +4,7 @@
  */
 
 import { icons } from './icons.js';
-import { getReasonText } from './recommendation.js';
+import { getReasonText, getLibrarySupport } from './recommendation.js?v=20261228a';
 
 function icon(name) {
   return icons[name] || '';
@@ -137,7 +137,10 @@ function deviceTags(d) {
   } else if (d.openSystem === 'semi-open') {
     tags.push('半開放系統');
   }
-  if (d.library) tags.push('圖書館借閱');
+  const librarySupport = getLibrarySupport(d);
+  if (librarySupport === 'native') tags.push('HyRead 借閱');
+  else if (librarySupport === 'app') tags.push('借閱 APP 須確認');
+  else if (librarySupport === 'conditional') tags.push('借閱 APK 須確認');
   if (d.customFont) tags.push('自訂字體');
   return tags;
 }
@@ -156,16 +159,26 @@ function rankLabel(index) {
 // ========== renderResult ==========
 export function renderResult(app, quizData, recommendation, answers, tip, conflict, callbacks) {
   const { onRestart } = callbacks;
-  const topThree = [recommendation.primary, ...recommendation.alternatives];
+  const topThree = [recommendation.primary, ...recommendation.alternatives].filter(Boolean);
+  const needsLibrary = (answers.platform || []).includes('library');
 
   app.innerHTML = `
     <header class="header">
       <div class="header__logo">${icon('trophy')}</div>
       <h1 class="header__title">推薦結果</h1>
-      <p class="header__subtitle">根據你的回答，以下是最適合的前三名</p>
+      <p class="header__subtitle">${topThree.length === 0 ? '目前沒有符合必要條件的機型' : topThree.length < 3 ? `根據你的回答，找到 ${topThree.length} 款候選機型` : '根據你的回答，以下是最適合的前三名'}</p>
     </header>
 
     <div class="result fade-in">
+      ${recommendation.libraryNotice ? `
+        <div class="conflict-warning" role="status">
+          <div class="conflict-warning__icon">${icon('info')}</div>
+          <div class="conflict-warning__content">
+            <h3 class="conflict-warning__title">${recommendation.libraryNotice.title}</h3>
+            <p class="conflict-warning__text">${recommendation.libraryNotice.message}</p>
+          </div>
+        </div>
+      ` : ''}
       ${topThree.map((device, index) => {
         const tags = deviceTags(device);
         const reasons = getReasonText(device, answers);
@@ -250,7 +263,7 @@ export function renderResult(app, quizData, recommendation, answers, tip, confli
         </div>
       ` : ''}
 
-      ${(answers.experience === 'none' || answers.experience === 'app-only') ? `
+      ${!needsLibrary && (answers.experience === 'none' || answers.experience === 'app-only') ? `
         <div class="newbie-tip">
           <p class="newbie-tip__text">${icon('lightbulb')} 假如是閱讀器新手，建議先從封閉平台、操作單純的機型入手，上手會比較快喔！</p>
         </div>
